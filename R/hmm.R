@@ -263,6 +263,12 @@ HMM <- R6Class(
       return(private$bw_)
     },
 
+    #' @description Method of the last fit ("ML" or "REML"), or NULL if the
+    #' model has not been fitted yet
+    method = function() {
+      return(private$fit_method_)
+    },
+
     #' @description Update bandwidth of the forward algorithm
     #'
     #' The exact forward algorithm accumulates log-likelihood contributions
@@ -520,7 +526,15 @@ HMM <- R6Class(
 
     #' @description Log-likelihood at current parameters
     #'
-    #' @return Log-likelihood
+    #' This is the objective of the TMB object at its current parameters,
+    #' with the sign changed. For a model fitted by ML, it is the marginal
+    #' log-likelihood, with the coefficients of smooths and random effects
+    #' integrated out by the Laplace approximation. For a model fitted by
+    #' REML, the fixed effects are integrated out too, so it is the
+    #' restricted log-likelihood, which cannot be compared across models with
+    #' different fixed effects.
+    #'
+    #' @return Log-likelihood (ML) or restricted log-likelihood (REML)
     llk = function() {
       # Setup if necessary
       if(is.null(private$tmb_obj_)) {
@@ -536,33 +550,36 @@ HMM <- R6Class(
     #' (accounting for flexibility in non-parametric
     #' terms implied by smoothing)
     edf = function() {
-      # Degrees of freedom for fixed effects
-      # (don't count smoothing parameters)
-      edf <- length(self$tmb_rep()$par.fixed)
+      # One degree of freedom for each parameter that isn't a spline
+      # coefficient (fixed effects, smoothing parameters, initial distribution)
+      par <- par_all(self$tmb_rep())
+      is_re <- names(par) %in% c("coeff_re_obs", "coeff_re_hid")
+      edf <- sum(!is_re)
 
-      # Add random effects if needed
-      if(!is.null(self$tmb_rep()$jointPrecision)) {
-        # Joint covariance matrix
-        Q <- self$tmb_rep()$jointPrecision
-        V <- prec_to_cov(Q)
-
-        # Get Hessian
-        par_all <- c(self$tmb_rep()$par.fixed, self$tmb_rep()$par.random)
-        H <- self$tmb_obj_joint()$he(par_all)
-
-        # Extract covariance for random effect components
-        ind_re_hid <- which(colnames(Q) == "coeff_re_hid")
-        ind_re_obs <- which(colnames(Q) == "coeff_re_obs")
-        V_re_hid <- V[ind_re_hid, ind_re_hid]
-        V_re_obs <- V[ind_re_obs, ind_re_obs]
-        H_re_hid <- H[ind_re_hid, ind_re_hid]
-        H_re_obs <- H[ind_re_obs, ind_re_obs]
-
-        edf_hid <- sum(diag(H_re_hid %*% V_re_hid))
-        edf_obs <- sum(diag(H_re_obs %*% V_re_obs))
-
-        # Random effect EDF
-        edf <- edf + edf_hid + edf_obs
+      # Add the edf of the spline coefficients: the trace over them of the hat
+      # matrix F = (H + S_lambda)^-1 H, where H is the Hessian of the negative
+      # log-likelihood with respect to all coefficients (fixed and random),
+      # without the penalty, and H + S_lambda the same with it. This is
+      # conditional on lambda, as in mgcv. (The covariance from jointPrecision
+      # would not do: it also carries the uncertainty in lambda.)
+      if(any(is_re)) {
+        # Unpenalised Hessian at the estimates
+        H <- as.matrix(self$tmb_obj_joint()$he(par))
+        # Penalised Hessian: add the penalty's Hessian, Q = sum_j lambda_j S_j,
+        # on each component's spline coefficients
+        H_pen <- H
+        for(comp in c("obs", "hid")) {
+          ind <- which(names(par) == paste0("coeff_re_", comp))
+          if(length(ind) > 0) {
+            theta <- log(self[[comp]]()$lambda())
+            H_pen[ind, ind] <- H_pen[ind, ind] +
+              penalty_hessian(self[[comp]]()$terms(), theta)
+          }
+        }
+        # Hat matrix over all coefficients (fixed and random)
+        is_coeff <- is_re | names(par) %in% c("coeff_fe_obs", "coeff_fe_hid")
+        F <- prec_to_cov(H_pen[is_coeff, is_coeff]) %*% H[is_coeff, is_coeff]
+        edf <- edf + sum(diag(F)[is_re[is_coeff]])
       }
 
       return(edf)
@@ -618,6 +635,7 @@ HMM <- R6Class(
       X_re_obs <- mod_mat_obs$X_re
       S_obs <- mod_mat_obs$S
       log_det_S_obs <- mod_mat_obs$log_det_S
+      rank_S_obs <- mod_mat_obs$rank_S
       ncol_re_obs <- mod_mat_obs$ncol_re
       L_obs <- mod_mat_obs$L
       gmrf_obs <- mod_mat_obs$gmrf
@@ -629,6 +647,7 @@ HMM <- R6Class(
       X_re_hid <- mod_mat_hid$X_re
       S_hid <- mod_mat_hid$S
       log_det_S_hid <- mod_mat_hid$log_det_S
+      rank_S_hid <- mod_mat_hid$rank_S
       ncol_re_hid <- mod_mat_hid$ncol_re
       L_hid <- mod_mat_hid$L
       gmrf_hid <- mod_mat_hid$gmrf
@@ -657,6 +676,7 @@ HMM <- R6Class(
                            log_lambda_obs = factor(NA)))
         S_obs <- as_sparse(matrix(0, 1, 1))
         log_det_S_obs <- -1
+        rank_S_obs <- -1
         ncol_re_obs <- matrix(-1, nr = 1, nc = 1)
         L_obs <- matrix(1, 1, 1)
         gmrf_obs <- 0L
@@ -677,6 +697,7 @@ HMM <- R6Class(
                            log_lambda_hid = factor(NA)))
         S_hid <- as_sparse(matrix(0, 1, 1))
         log_det_S_hid <- -1
+        rank_S_hid <- -1
         ncol_re_hid <- matrix(-1, nr = 1, nc = 1)
         L_hid <- matrix(1, 1, 1)
         gmrf_hid <- 0L
@@ -687,6 +708,17 @@ HMM <- R6Class(
         random <- c(random, "coeff_re_hid")
         tmb_par$coeff_re_hid <- rep(0, ncol(X_re_hid))
         tmb_par$log_lambda_hid <- log(self$lambda()$hid)
+      }
+
+      # REML: the Laplace approximation also integrates out the fixed effects,
+      # so the outer parameters are the smoothing parameters (and delta0).
+      # delta0 stays outer because, for a single time series, its likelihood
+      # often increases towards the boundary of the simplex; as a random
+      # effect that leaves the inner Hessian singular and the Laplace
+      # approximation undefined, whereas the outer optimiser copes with it.
+      # (fit() only asks for REML when there are smooths.)
+      if(private$method_ == "REML") {
+        random <- c("coeff_fe_obs", "coeff_fe_hid", random)
       }
 
       # Add custom mapping effects, i.e., add them to the map argument
@@ -761,6 +793,7 @@ HMM <- R6Class(
                       X_re_obs = as_sparse(X_re_obs),
                       S_obs = as_sparse(S_obs),
                       log_det_S_obs = log_det_S_obs,
+                      rank_S_obs = rank_S_obs,
                       ncol_re_obs = ncol_re_obs,
                       L_obs = L_obs,
                       gmrf_obs = gmrf_obs,
@@ -768,6 +801,7 @@ HMM <- R6Class(
                       X_re_hid = as_sparse(X_re_hid),
                       S_hid = as_sparse(S_hid),
                       log_det_S_hid = log_det_S_hid,
+                      rank_S_hid = rank_S_hid,
                       ncol_re_hid = ncol_re_hid,
                       L_hid = L_hid,
                       gmrf_hid = gmrf_hid,
@@ -843,8 +877,10 @@ HMM <- R6Class(
         }
       }
 
-      # Setup if necessary
-      if(is.null(private$tmb_obj_)) {
+      # Setup if necessary. Stan samples every parameter itself, so it gets
+      # the ML object, as it always has, even after a REML fit.
+      if(is.null(private$tmb_obj_) || private$method_ != "ML") {
+        private$method_ <- "ML"
         self$setup(silent = silent)
       }
 
@@ -896,6 +932,23 @@ HMM <- R6Class(
     #' function \code{nlminb()}. TMB uses the Laplace approximation to integrate
     #' the random effects out of the likelihood.
     #'
+    #' With \code{method = "ML"} (default), only the coefficients of smooth
+    #' terms and random effects are integrated out, and all other parameters
+    #' are estimated jointly with the smoothing parameters. With
+    #' \code{method = "REML"}, the fixed effects are integrated out too, so the
+    #' outer optimisation is over the smoothing parameters (and the initial
+    #' distribution, if estimated) only, and the coefficients are their
+    #' penalised estimates given those. The inner problem is then larger but
+    #' easier, and the outer one is usually better behaved. Under REML,
+    #' \code{out()$objective} and
+    #' \code{llk()} give the (negative) restricted likelihood, which cannot be
+    #' compared across models with different fixed effects. REML needs at
+    #' least one smooth or random effect; without one, the model is fitted by
+    #' ML. Since all fixed effects are integrated out, including those of
+    #' dispersion parameters such as standard deviations, their estimates are
+    #' the penalised estimates given the smoothing parameters, as under ML, and
+    #' not the REML-corrected estimates known from linear mixed models.
+    #'
     #' After the model has been fitted, the output of \code{nlminb()} can be
     #' accessed using the method \code{out()}. The estimated parameters can
     #' be accessed using the methods \code{par()} (for the HMM parameters,
@@ -906,6 +959,7 @@ HMM <- R6Class(
     #' effect coefficients on the linear predictor scale).
     #'
     #' @param silent Logical. If FALSE, all tracing outputs are shown (default).
+    #' @param method Either "ML" (default) or "REML"; see Details.
     #' @param ... Other arguments to nlminb which is used to optimise the
     #' likelihood. This currently only supports the additional argument
     #' \code{control}, which is a list of control parameters such as
@@ -928,12 +982,31 @@ HMM <- R6Class(
     #'
     #' # Fit HMM
     #' hmm$fit(silent = TRUE)
-    fit = function(silent = FALSE, ...) {
+    fit = function(silent = FALSE, method = c("ML", "REML"), ...) {
+      method <- match.arg(method)
       if(!silent) self$formulation()
 
-      # Setup if necessary
-      if(is.null(private$tmb_obj_)) {
+      # REML integrates the fixed effects against the smooths, so it needs some
+      no_smooths <- is.null(self$obs()$terms()$S) & is.null(self$hid()$terms()$S)
+      if(method == "REML" & no_smooths) {
+        message("REML needs a smooth or random effect; fitting by ML instead.")
+        method <- "ML"
+      }
+
+      # Setup if necessary, or again if the method changed, because the
+      # method decides which parameters are random in the TMB object
+      if(is.null(private$tmb_obj_) || method != private$method_) {
+        private$tmb_obj_ <- NULL
+        private$method_ <- method
         self$setup(silent = silent)
+      }
+
+      if(method == "REML" & length(private$tmb_obj_$par) == 0) {
+        # Discard the REML object, so that the next call rebuilds an ML one
+        private$tmb_obj_ <- NULL
+        private$method_ <- "ML"
+        stop(paste("All smoothing parameters are fixed, so REML has nothing to",
+                   "estimate. Use method = \"ML\"."))
       }
 
       # Check extra arguments
@@ -967,6 +1040,9 @@ HMM <- R6Class(
                                control = args$control)
       )
       private$out_$systime <- systime
+      # Record the method of this fit, which out() and tmb_rep() now describe
+      # (fit_stan() may later rebuild the TMB object by ML)
+      private$fit_method_ <- method
 
       if (private$out_$convergence != 0) {
         warning(paste("Convergence code was not zero, indicating that the",
@@ -1323,7 +1399,7 @@ HMM <- R6Class(
       } else { # model has random effects
         # Sample through a sparse Cholesky of the joint precision rather than
         # inverting it first; see rmvn_prec()
-        par <- c(rep$par.fixed, rep$par.random)
+        par <- par_all(rep)
         post <- rmvn_prec(n = n_post, mu = par, prec_mat = rep$jointPrecision)
       }
 
@@ -1600,7 +1676,8 @@ HMM <- R6Class(
       } else {
         V <- prec_to_cov(rep$jointPrecision)
       }
-      se <- sqrt(diag(V)[1:length(par)])
+      # V is in template order, which coeff_array()[, "fixed"] indexes
+      se <- sqrt(diag(V))
 
       # Add standard errors for fixed parameters (SE = 0)
       se_all <- rep(0, nrow(self$coeff_array()))
@@ -2186,6 +2263,12 @@ HMM <- R6Class(
     #'
     #' @return Marginal AIC
     AIC_marginal = function() {
+      # Under REML, the objective is a restricted likelihood, which depends
+      # on the fixed effect structure and so cannot be compared across models
+      if(identical(private$fit_method_, "REML")) {
+        stop(paste("The marginal AIC is not defined for a model fitted by REML.",
+                   "Use AIC_conditional(), or refit with method = \"ML\"."))
+      }
       llk <- -self$out()$objective
       npar <- length(self$tmb_rep()$par.fixed)
       if(!self$hid()$stationary()) {
@@ -2214,9 +2297,9 @@ HMM <- R6Class(
     #' @return Conditional AIC
     AIC_conditional = function() {
       # Get all estimated parameters (fixed and random)
-      par_all <- c(self$tmb_rep()$par.fixed, self$tmb_rep()$par.random)
+      par <- par_all(self$tmb_rep())
 
-      llk <- - self$tmb_obj_joint()$fn(par_all)
+      llk <- - self$tmb_obj_joint()$fn(par)
       npar <- self$edf()
 
       if(nrow(self$obs()$coeff_re()) + nrow(self$hid()$coeff_re()) > 0) {
@@ -2286,6 +2369,8 @@ HMM <- R6Class(
     states_ = NULL,
     bw_ = NULL,
     tmb_args_ = NULL,
+    method_ = "ML", # method of the current TMB object, used by setup()
+    fit_method_ = NULL, # method of the last fit, described by out_ and tmb_rep_
 
     # Reading from spec file --------------------------------------------------
 

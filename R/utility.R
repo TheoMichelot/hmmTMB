@@ -54,8 +54,83 @@ gdeterminant <- function(x, eps = 1e-10, log = TRUE) {
       return(exp(logdet))
     } else{
       return(logdet)
-    }        
+    }
   }
+}
+
+#' Rank of a penalty matrix
+#'
+#' Number of non-zero eigenvalues, counted with the same threshold as
+#' \code{gdeterminant()}, so that the two describe the same eigenvalues.
+#' A penalty with an unpenalised null space (e.g. the linear part of a thin
+#' plate spline) has rank smaller than its dimension, and the log-density of
+#' its coefficients scales with lambda through the rank, not the dimension.
+#'
+#' @param x Numeric matrix
+#' @param eps Threshold below which eigenvalues are ignored (default: 1e-10)
+#'
+#' @return Rank of input matrix
+grank <- function(x, eps = 1e-10) {
+  eigenvalues <- eigen(x)$values
+  return(sum(eigenvalues > eps))
+}
+
+#' Hessian of the smoothing penalty with respect to the spline coefficients
+#'
+#' The penalty of each smooth is 0.5 * b' Q b, with Q the sum over its
+#' penalty matrices of exp(log_lambda_j) * S_j and log_lambda = L * theta
+#' (see \code{smooth_penalty()} in src/likelihood.hpp). Its Hessian with
+#' respect to b is therefore Q, for an ordinary smooth and a Gaussian field
+#' alike; the log-determinant of Q depends on theta only. This builds that
+#' matrix for all smooths of one model component, so that the penalised
+#' Hessian with respect to the coefficients is the unpenalised one plus this,
+#' without differentiating the likelihood again.
+#'
+#' @param terms Output of \code{make_matrices()} (the \code{terms()} of an
+#' Observation or MarkovChain object)
+#' @param theta Log smoothing parameters of that component
+#'
+#' @return Matrix with one row and column per spline coefficient
+penalty_hessian <- function(terms, theta) {
+  ncol_re <- terms$ncol_re
+  log_lambda <- as.vector(terms$L %*% theta)
+  n_re <- max(ncol_re)
+  Q <- matrix(0, n_re, n_re)
+  # Penalty matrices are stacked along the diagonal of S, in the order of the
+  # columns of ncol_re, each sized to the coefficients it applies to
+  off <- 0
+  for(j in seq_len(ncol(ncol_re))) {
+    ind <- ncol_re[1, j]:ncol_re[2, j]
+    S_j <- as.matrix(terms$S[off + seq_along(ind), off + seq_along(ind)])
+    Q[ind, ind] <- Q[ind, ind] + exp(log_lambda[j]) * S_j
+    off <- off + length(ind)
+  }
+  return(Q)
+}
+
+#' All estimated parameters, in the order of the TMB parameter list
+#'
+#' \code{c(par.fixed, par.random)} is in template order only when the random
+#' effects come last in the template, as they do when only the spline
+#' coefficients are random (ML). Under REML most parameters are random and
+#' that concatenation is scrambled. This puts every estimate back in place,
+#' as \code{TMB:::as.list.sdreport()} does, so that it lines up with
+#' \code{jointPrecision}, with the joint Hessian, and with
+#' \code{HMM$coeff_array()[, "fixed"]}.
+#'
+#' @param rep Output of \code{TMB::sdreport()}
+#'
+#' @return Named vector of all estimated parameters
+par_all <- function(rep) {
+  n <- length(rep$par.fixed) + length(rep$par.random)
+  is_random <- seq_len(n) %in% rep$env$random
+  par <- numeric(n)
+  par[!is_random] <- rep$par.fixed
+  par[is_random] <- rep$par.random
+  names(par) <- rep("", n)
+  names(par)[!is_random] <- names(rep$par.fixed)
+  names(par)[is_random] <- names(rep$par.random)
+  return(par)
 }
 
 #' Fill in NAs

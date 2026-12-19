@@ -1,6 +1,33 @@
 
 # hmmTMB 2.0.0
 
+- Add REML as a fitting method, `HMM$fit(method = "REML")`. The Laplace
+  approximation then integrates out the fixed effects along with the smooth
+  coefficients, so the outer optimisation is over the smoothing parameters
+  (and the initial distribution, if estimated) only. The inner problem is
+  larger but easier, and the outer one is usually better behaved and needs
+  fewer iterations. `HMM$method()` reports which method was used. Under REML,
+  `out()$objective` and `llk()` give the restricted likelihood, and
+  `AIC_marginal()` is unavailable since that cannot be compared across fixed
+  effect structures; everything else, including `predict()` with intervals,
+  works as before. Since all fixed effects are integrated out, including those
+  of dispersion parameters such as standard deviations, these are estimated
+  as under ML, without the REML correction known from linear mixed models.
+  The default remains `"ML"`.
+- Fix the smoothing penalty for splines with an unpenalised null space (e.g.
+  `bs = "tp"`, `"cr"` or `"ps"`). The log-density of the coefficients scaled
+  with log(lambda) through the number of coefficients rather than the rank of
+  the penalty, which biased smoothing parameter estimates towards
+  oversmoothing. Full-rank penalties (`"cs"`, `"re"`) and Gaussian fields are
+  unaffected. Estimates for affected models will change.
+- Fix `HMM$edf()` for models with smooths or random effects, and with it
+  `AIC_conditional()` and `logLik()`. The effective degrees of freedom of the
+  spline coefficients were computed from the covariance implied by
+  `jointPrecision`, which also carries the uncertainty in the smoothing
+  parameters, and from its random effect block alone. They now come from the
+  hat matrix (H + S)^-1 H over all coefficients, conditional on the smoothing
+  parameters, as in mgcv, which they match. The old values could exceed the
+  number of coefficients many times over, e.g. for random intercepts.
 - Add scaled chi-squared distribution "schisq"
 - Add `HMM$plot_2d()`, for plotting a model component as a surface over two
   covariates. `HMM$plot()` varies one covariate and holds the rest fixed, which
