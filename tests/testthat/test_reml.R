@@ -21,6 +21,7 @@ make_reml_hmm <- function(n = 1000) {
 }
 
 test_that("REML smoothing parameters match mgcv", {
+  skip_on_cran()
   # With every state known and the Markov chain fixed, the likelihood splits
   # into one Gaussian smooth per state, for which the Laplace approximation
   # is exact. With the sd fixed at mgcv's estimate, REML must then give
@@ -65,6 +66,7 @@ test_that("REML smoothing parameters match mgcv", {
 })
 
 test_that("REML fits and every downstream method runs", {
+  skip_on_cran()
   hmm <- make_reml_hmm()
   hmm$fit(silent = TRUE, method = "REML")
   expect_equal(hmm$method(), "REML")
@@ -110,6 +112,7 @@ test_that("REML fits and every downstream method runs", {
 })
 
 test_that("REML and ML give similar fits, and fit() switches between them", {
+  skip_on_cran()
   hmm <- make_reml_hmm()
   hmm$fit(silent = TRUE, method = "REML")
   fe_reml <- hmm$coeff_fe()$obs[, 1]
@@ -129,4 +132,29 @@ test_that("REML falls back to ML without smooths", {
   hmm <- HMM$new(obs = obs, hid = hid)
   expect_message(hmm$fit(silent = TRUE, method = "REML"), "fitting by ML")
   expect_equal(hmm$method(), "ML")
+})
+
+test_that("method() describes the last fit, also when REML stops", {
+  # Smooth in the observation model with its smoothing parameters fixed, and
+  # a stationary chain, so that REML has no outer parameters
+  set.seed(1)
+  data <- data.frame(x = seq(-3, 3, length.out = 200),
+                     z = c(stats::rnorm(100, 0, 1), stats::rnorm(100, 4, 1)))
+  obs <- Observation$new(data = data, dists = list(z = "norm"), n_states = 2,
+                         par = list(z = list(mean = c(0, 4), sd = c(1, 1))),
+                         formulas = list(z = list(mean = ~ s(x, k = 5, bs = "cs"),
+                                                  sd = ~1)))
+  hid <- MarkovChain$new(n_states = 2, data = data,
+                         initial_state = "stationary")
+  lam_names <- rownames(obs$lambda())
+  fix_lam <- stats::setNames(rep(NA, length(lam_names)), lam_names)
+  hmm <- HMM$new(obs = obs, hid = hid, fixpar = list(lambda_obs = fix_lam))
+  expect_null(hmm$method())
+
+  # After an ML fit, a failed REML fit leaves the ML fit in place
+  hmm$fit(silent = TRUE)
+  expect_error(hmm$fit(silent = TRUE, method = "REML"), "fixed")
+  expect_equal(hmm$method(), "ML")
+  expect_true(is.finite(suppressWarnings(hmm$AIC_marginal())))
+  expect_equal(as.numeric(hmm$llk()), -hmm$out()$objective, tolerance = 1e-6)
 })

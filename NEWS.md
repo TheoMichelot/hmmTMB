@@ -10,7 +10,10 @@
   `out()$objective` and `llk()` give the restricted likelihood, and
   `AIC_marginal()` is unavailable since that cannot be compared across fixed
   effect structures; everything else, including `predict()` with intervals,
-  works as before. The default remains `"ML"`.
+  works as before. Since all fixed effects are integrated out, including those
+  of dispersion parameters such as standard deviations, these are estimated
+  as under ML, without the REML correction known from linear mixed models.
+  The default remains `"ML"`.
 - Fix the smoothing penalty for splines with an unpenalised null space (e.g.
   `bs = "tp"`, `"cr"` or `"ps"`). The log-density of the coefficients scaled
   with log(lambda) through the number of coefficients rather than the rank of

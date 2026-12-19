@@ -263,9 +263,10 @@ HMM <- R6Class(
       return(private$bw_)
     },
 
-    #' @description Fitting method of the current TMB object ("ML" or "REML")
+    #' @description Method of the last fit ("ML" or "REML"), or NULL if the
+    #' model has not been fitted yet
     method = function() {
-      return(private$method_)
+      return(private$fit_method_)
     },
 
     #' @description Update bandwidth of the forward algorithm
@@ -525,7 +526,15 @@ HMM <- R6Class(
 
     #' @description Log-likelihood at current parameters
     #'
-    #' @return Log-likelihood
+    #' This is the objective of the TMB object at its current parameters,
+    #' with the sign changed. For a model fitted by ML, it is the marginal
+    #' log-likelihood, with the coefficients of smooths and random effects
+    #' integrated out by the Laplace approximation. For a model fitted by
+    #' REML, the fixed effects are integrated out too, so it is the
+    #' restricted log-likelihood, which cannot be compared across models with
+    #' different fixed effects.
+    #'
+    #' @return Log-likelihood (ML) or restricted log-likelihood (REML)
     llk = function() {
       # Setup if necessary
       if(is.null(private$tmb_obj_)) {
@@ -935,7 +944,10 @@ HMM <- R6Class(
     #' \code{llk()} give the (negative) restricted likelihood, which cannot be
     #' compared across models with different fixed effects. REML needs at
     #' least one smooth or random effect; without one, the model is fitted by
-    #' ML.
+    #' ML. Since all fixed effects are integrated out, including those of
+    #' dispersion parameters such as standard deviations, their estimates are
+    #' the penalised estimates given the smoothing parameters, as under ML, and
+    #' not the REML-corrected estimates known from linear mixed models.
     #'
     #' After the model has been fitted, the output of \code{nlminb()} can be
     #' accessed using the method \code{out()}. The estimated parameters can
@@ -990,6 +1002,9 @@ HMM <- R6Class(
       }
 
       if(method == "REML" & length(private$tmb_obj_$par) == 0) {
+        # Discard the REML object, so that the next call rebuilds an ML one
+        private$tmb_obj_ <- NULL
+        private$method_ <- "ML"
         stop(paste("All smoothing parameters are fixed, so REML has nothing to",
                    "estimate. Use method = \"ML\"."))
       }
@@ -1025,6 +1040,9 @@ HMM <- R6Class(
                                control = args$control)
       )
       private$out_$systime <- systime
+      # Record the method of this fit, which out() and tmb_rep() now describe
+      # (fit_stan() may later rebuild the TMB object by ML)
+      private$fit_method_ <- method
 
       if (private$out_$convergence != 0) {
         warning(paste("Convergence code was not zero, indicating that the",
@@ -2247,7 +2265,7 @@ HMM <- R6Class(
     AIC_marginal = function() {
       # Under REML, the objective is a restricted likelihood, which depends
       # on the fixed effect structure and so cannot be compared across models
-      if(private$method_ == "REML") {
+      if(identical(private$fit_method_, "REML")) {
         stop(paste("The marginal AIC is not defined for a model fitted by REML.",
                    "Use AIC_conditional(), or refit with method = \"ML\"."))
       }
@@ -2351,7 +2369,8 @@ HMM <- R6Class(
     states_ = NULL,
     bw_ = NULL,
     tmb_args_ = NULL,
-    method_ = "ML",
+    method_ = "ML", # method of the current TMB object, used by setup()
+    fit_method_ = NULL, # method of the last fit, described by out_ and tmb_rep_
 
     # Reading from spec file --------------------------------------------------
 

@@ -400,7 +400,8 @@ by definition (e.g., size of binomial distribution).}
 \if{html}{\out{<a id="method-HMM-method"></a>}}
 \if{latex}{\out{\hypertarget{method-HMM-method}{}}}
 \subsection{\code{HMM$method()}}{
-  Fitting method of the current TMB object ("ML" or "REML")
+  Method of the last fit ("ML" or "REML"), or NULL if the
+model has not been fitted yet
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{HMM$method()}
@@ -626,13 +627,21 @@ scale, or "raw" for parameters on the linear predictor scale.}
 \if{latex}{\out{\hypertarget{method-HMM-llk}{}}}
 \subsection{\code{HMM$llk()}}{
   Log-likelihood at current parameters
+
+This is the objective of the TMB object at its current parameters,
+with the sign changed. For a model fitted by ML, it is the marginal
+log-likelihood, with the coefficients of smooths and random effects
+integrated out by the Laplace approximation. For a model fitted by
+REML, the fixed effects are integrated out too, so it is the
+restricted log-likelihood, which cannot be compared across models with
+different fixed effects.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{HMM$llk()}
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    Log-likelihood
+    Log-likelihood (ML) or restricted log-likelihood (REML)
   }
 }
 
@@ -747,7 +756,10 @@ easier, and the outer one is usually better behaved. Under REML,
 \code{llk()} give the (negative) restricted likelihood, which cannot be
 compared across models with different fixed effects. REML needs at
 least one smooth or random effect; without one, the model is fitted by
-ML.
+ML. Since all fixed effects are integrated out, including those of
+dispersion parameters such as standard deviations, their estimates are
+the penalised estimates given the smoothing parameters, as under ML, and
+not the REML-corrected estimates known from linear mixed models.
 
 After the model has been fitted, the output of \code{nlminb()} can be
 accessed using the method \code{out()}. The estimated parameters can
